@@ -1,0 +1,7 @@
+.build/
+.work/
+DerivedData/
+dist/
+CarrierSwitch*.xcodeproj/
+*.xcuserstate
+.DS_Store

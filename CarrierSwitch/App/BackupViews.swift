@@ -1,0 +1,285 @@
+import SwiftUI
+
+struct RestorePrompt: Identifiable {
+    let id = UUID()
+    let name: String
+    let target: String
+    let originalDirectoryMode: UInt32
+}
+
+struct BackupSectionView: View {
+    @EnvironmentObject private var model: CarrierSwitchModel
+    @State private var restorePrompt: RestorePrompt?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeading("备份与恢复", subtitle: "原始配置可以随时找回")
+
+            Card(padding: 16) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let record = model.backupRecord, let item = model.activeBackup {
+                        activeBackupRow(record: record, item: item)
+                    } else {
+                        HStack(alignment: .top, spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(Color.csTeal.opacity(0.12))
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(Color.csTeal)
+                            }
+                            .frame(width: 38, height: 38)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("还没有备份")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("第一次切换时会自动把当前的符号链接保存为备份。")
+                                    .font(.caption)
+                                    .foregroundColor(Color.csMuted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
+                    if !model.backups.isEmpty {
+                        Divider()
+                        Button {
+                            model.showAllBackups = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                Text("查看全部历史备份（\(model.backups.count)）")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .bold))
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(Color.csAccent)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(CSPlainButtonStyle())
+                        .accessibilityIdentifier("all-backups-button")
+                    }
+                }
+            }
+        }
+        .alert(item: $restorePrompt) { prompt in
+            Alert(
+                title: Text("恢复这个备份？"),
+                message: Text(restoreConfirmationMessage(prompt)),
+                primaryButton: .cancel(Text("取消")),
+                secondaryButton: .default(Text("恢复")) {
+                    model.restoreBackup(named: prompt.name)
+                }
+            )
+        }
+    }
+
+    private func activeBackupRow(record: BackupRecord, item: CSBackupItem) -> some View {
+        let descriptor = CarrierDescriptor.describe(item.target)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color.csTeal.opacity(0.12))
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(Color.csTeal)
+                }
+                .frame(width: 38, height: 38)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("恢复到 \(descriptor.fullName)")
+                        .font(.subheadline.weight(.semibold))
+                    Text("原始指向 · \(descriptor.code) · 备份于 \(backupDate(record.createdAt))")
+                        .font(.caption)
+                        .foregroundColor(Color.csMuted)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    restorePrompt = RestorePrompt(name: item.name,
+                                                  target: item.target,
+                                                  originalDirectoryMode: record.originalDirectoryMode)
+                } label: {
+                    Text("恢复")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(Color.csTeal)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.csTeal.opacity(0.12)))
+                }
+                .buttonStyle(CSPlainButtonStyle())
+                .disabled(model.isWorking)
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 10))
+                Text(record.name)
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .foregroundColor(Color.csMuted.opacity(0.85))
+        }
+    }
+
+    private func backupDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private func restoreConfirmationMessage(_ prompt: RestorePrompt) -> String {
+        let descriptor = CarrierDescriptor.describe(prompt.target)
+        let mode = String(format: "%04o", prompt.originalDirectoryMode)
+        return "\(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 将指向 \(descriptor.fullName)（\(descriptor.code)）。\n\n当前链接会另存为备份，不会丢失。完成后 BundleLinks 的权限会恢复为 \(mode)。\n\n重启 iPhone 后生效。"
+    }
+}
+
+struct AllBackupsView: View {
+    @EnvironmentObject private var model: CarrierSwitchModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var restorePrompt: RestorePrompt?
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                AppBackground()
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if model.backups.isEmpty {
+                            emptyState
+                        } else {
+                            Text("只显示 \(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 备份。恢复不会删除当前配置：它会被另存为新的备份。重启 iPhone 后生效。")
+                                .font(.footnote)
+                                .foregroundColor(Color.csMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 2)
+
+                            ForEach(model.backups, id: \.name) { item in
+                                backupRow(item)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                }
+            }
+            .navigationTitle("全部历史备份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .foregroundColor(Color.csAccent)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+        .alert(item: $restorePrompt) { prompt in
+            Alert(
+                title: Text("恢复这个备份？"),
+                message: Text("\(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 将指向 \(CarrierDescriptor.describe(prompt.target).fullName)（\(CarrierDescriptor.describe(prompt.target).code)）。\n\n当前链接会另存为备份。重启 iPhone 后生效。"),
+                primaryButton: .cancel(Text("取消")),
+                secondaryButton: .default(Text("恢复")) {
+                    let name = prompt.name
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                        model.restoreBackup(named: name)
+                    }
+                }
+            )
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 33, weight: .medium))
+                .foregroundColor(Color.csMuted.opacity(0.55))
+            Text("还没有历史备份")
+                .font(.headline)
+            Text("切换一次后，所选卡原来的 \(model.selectedSlot.linkName) 符号链接会出现在这里。")
+                .font(.footnote)
+                .foregroundColor(Color.csMuted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 80)
+        .padding(.horizontal, 28)
+    }
+
+    private func backupRow(_ item: CSBackupItem) -> some View {
+        let descriptor = CarrierDescriptor.describe(item.target)
+        let isCurrentRecord = model.backupRecord?.name == item.name
+        return Card(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(Color.csAccent.opacity(0.10))
+                        Image(systemName: descriptor.iconName)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(Color.csAccent)
+                    }
+                    .frame(width: 38, height: 38)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(descriptor.fullName)
+                                .font(.subheadline.weight(.semibold))
+                            if isCurrentRecord {
+                                Text("应用备份")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(Color.csTeal)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(Color.csTeal.opacity(0.11)))
+                            }
+                        }
+                        Text("指向 · \(descriptor.code)")
+                            .font(.caption)
+                            .foregroundColor(Color.csMuted)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+
+                Text(item.name)
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                    .foregroundColor(Color.csMuted.opacity(0.9))
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+
+                HStack {
+                    Text(item.target)
+                        .font(.system(size: 10, weight: .regular, design: .monospaced))
+                        .foregroundColor(Color.csMuted.opacity(0.8))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Button {
+                        restorePrompt = RestorePrompt(name: item.name,
+                                                      target: item.target,
+                                                      originalDirectoryMode: isCurrentRecord ? (model.backupRecord?.originalDirectoryMode ?? 0o755) : 0o755)
+                    } label: {
+                        Text("恢复")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.csAccent))
+                    }
+                    .buttonStyle(CSPlainButtonStyle())
+                    .accessibilityIdentifier("restore-backup-button")
+                    .disabled(model.isWorking)
+                }
+            }
+        }
+    }
+}
