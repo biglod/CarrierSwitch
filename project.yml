@@ -1,0 +1,99 @@
+name: CarrierSwitch
+options:
+  minimumXcodeGenVersion: "2.38.0"
+  deploymentTarget:
+    iOS: "15.0"
+  defaultConfig: Debug
+  generateEmptyDirectories: true
+  groupSortPosition: top
+
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Manual
+    PROVISIONING_PROFILE_SPECIFIER: ""
+    MARKETING_VERSION: "1.2.3"
+    CURRENT_PROJECT_VERSION: "6"
+    GENERATE_INFOPLIST_FILE: NO
+    ENABLE_BITCODE: NO
+    CLANG_ENABLE_MODULES: YES
+
+targets:
+  CarrierSwitch:
+    type: application
+    platform: iOS
+    sources:
+      - path: CarrierSwitch
+        excludes:
+          - Info.plist
+          - CarrierSwitch.entitlements
+          - CarrierSwitch-NoGroup.entitlements
+          - CarrierSwitch-TrollStore.entitlements
+      - path: Vendor/WQAccess
+        excludes:
+          - LICENSE
+    dependencies:
+      - sdk: CoreTelephony.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aaron.carrierswitch
+        PRODUCT_NAME: CarrierSwitch
+        INFOPLIST_FILE: CarrierSwitch/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: CarrierSwitch/CarrierSwitch-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/CarrierSwitch/Engine"
+          - "$(SRCROOT)/Vendor/WQAccess"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        OTHER_LDFLAGS:
+          - "-lsqlite3"
+        # On macOS 26+ with the Xcode 26.3+ macro server, Swift's own
+        # sandbox wrapper for macro plugins can reject sandbox_apply and
+        # report "malformed response". This build-only switch uses the
+        # documented frontend workaround; it does not affect the app.
+        OTHER_SWIFT_FLAGS:
+          - "-Xfrontend"
+          - "-disable-sandbox"
+        GCC_TREAT_WARNINGS_AS_ERRORS: NO
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+          SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+
+  CarrierSwitchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/UITests
+    dependencies:
+      - target: CarrierSwitch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aaron.carrierswitch.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: CarrierSwitch
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        PROVISIONING_PROFILE_SPECIFIER: ""
+
+schemes:
+  CarrierSwitch:
+    build:
+      targets:
+        CarrierSwitch: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+    test:
+      config: Debug
+      targets:
+        - CarrierSwitchUITests

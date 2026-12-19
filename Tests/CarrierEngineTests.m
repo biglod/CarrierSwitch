@@ -1,0 +1,413 @@
+#import <Foundation/Foundation.h>
+
+#import "CarrierEngine.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int failures = 0;
+static int checks = 0;
+
+#define CHECK(condition, message) do { \
+    checks++; \
+    if (!(condition)) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d — %s\n", __FILE__, __LINE__, message); \
+    } \
+} while (0)
+
+static NSString *CSRealPath(NSString *path)
+{
+    char resolved[PATH_MAX];
+    if (!realpath(path.fileSystemRepresentation, resolved)) return nil;
+    return [NSString stringWithUTF8String:resolved];
+}
+
+static NSString *CSNewTestRoot(NSString *name)
+{
+    NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                      [NSString stringWithFormat:@"CarrierSwitchTests-%@-%@", name, NSUUID.UUID.UUIDString]];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *real = CSRealPath(root);
+    chmod(real.fileSystemRepresentation, 0755);
+    return real;
+}
+
+static BOOL CSMakeDirectory(NSString *path)
+{
+    BOOL ok = [NSFileManager.defaultManager createDirectoryAtPath:path
+                                      withIntermediateDirectories:YES attributes:nil error:nil];
+    if (ok) chmod(path.fileSystemRepresentation, 0755);
+    return ok;
+}
+
+static BOOL CSMakeSymlink(NSString *target, NSString *path)
+{
+    return symlink(target.fileSystemRepresentation, path.fileSystemRepresentation) == 0;
+}
+
+static BOOL CSPathIsSymlinkTo(NSString *path, NSString *expected)
+{
+    char buffer[PATH_MAX] = {0};
+    ssize_t n = readlink(path.fileSystemRepresentation, buffer, sizeof(buffer) - 1);
+    if (n <= 0) return NO;
+    NSString *actual = [[NSString alloc] initWithBytes:buffer length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+    return [actual isEqualToString:expected];
+}
+
+typedef struct {
+    NSString *root;
+    NSString *links;
+    NSString *original;
+    NSString *cmcc;
+    NSString *nonPublic;
+} CSTestWorkspace;
+
+static CSTestWorkspace CSCreateWorkspace(NSString *name)
+{
+    CSTestWorkspace w = {0};
+    w.root = CSNewTestRoot(name);
+    w.links = [w.root stringByAppendingPathComponent:@"BundleLinks"];
+    CSMakeDirectory(w.links);
+    chmod(w.links.fileSystemRepresentation, 0755);
+    w.original = [w.root stringByAppendingPathComponent:@"45412"];
+    w.cmcc = [w.root stringByAppendingPathComponent:@"46000"];
+    w.nonPublic = [w.root stringByAppendingPathComponent:@"NonPublicNetwork.bundle"];
+    CSMakeDirectory(w.original);
+    CSMakeDirectory(w.cmcc);
+    CSMakeDirectory(w.nonPublic);
+    return w;
+}
+
+static void CSRemoveWorkspace(CSTestWorkspace w)
+{
+    chmod(w.links.fileSystemRepresentation, 0755);
+    [NSFileManager.defaultManager removeItemAtPath:w.root error:nil];
+}
+
+static NSString *CSLinkPath(CSTestWorkspace w)
+{
+    return [w.links stringByAppendingPathComponent:@"Carrier1Bundle.bundle"];
+}
+
+static void CSTestInspectAndLockedSwitch(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"locked");
+    NSString *link = CSLinkPath(w);
+    CHECK(CSMakeSymlink(w.original, link), "initial symlink created");
+
+    CSWorkspaceStatus *initial = CSInspectWorkspace(w.links, CSCarrier1LinkName);
+    CHECK(initial.accessReady, "inspect: access ready");
+    CHECK(initial.directoryMode == 0755, "inspect: initial directory mode 0755");
+    CHECK(initial.linkKind == CSLinkKindSymbolicLink, "inspect: link kind is symbolic link");
+    CHECK([initial.linkTarget isEqualToString:w.original], "inspect: initial link target");
+    CHECK(initial.linkTargetExists && initial.linkTargetIsDirectory, "inspect: target exists and is a directory");
+    CHECK(initial.backups.count == 0, "inspect: no backups before switching");
+
+    NSString *backup = @"Carrier1Bundle.bundle.carrierswitch.test.bak";
+    CSOperationResult *switched = CSSwitchLink(w.links, CSCarrier1LinkName, w.cmcc, backup, YES);
+    CHECK(switched.ok, "switch: returns success");
+    CHECK([switched.previousTarget isEqualToString:w.original], "switch: records previous target");
+    CHECK([switched.resultingTarget isEqualToString:w.cmcc], "switch: records resulting target");
+    CHECK(switched.lockedAfter, "switch: reports directory locked");
+    CHECK(switched.directoryModeBefore == 0755, "switch: records mode before unlocking");
+    CHECK(switched.directoryModeAfter == 0555, "switch: directory mode after is 0555");
+    CHECK(switched.warnings.count == 0, "switch: no warnings");
+    CHECK(CSPathIsSymlinkTo(link, w.cmcc), "switch: active link points to target");
+    CHECK(CSPathIsSymlinkTo([w.links stringByAppendingPathComponent:backup], w.original),
+          "switch: backup still points to the original target");
+
+    CSWorkspaceStatus *after = switched.status;
+    CHECK(after.accessReady, "after switch: directory remains readable");
+    CHECK(after.directoryMode == 0555, "after switch: live directory is locked");
+    CHECK([after.linkTarget isEqualToString:w.cmcc], "after switch: inspect sees new target");
+    CHECK(after.backups.count == 1, "after switch: one backup listed");
+    CHECK([after.backups.firstObject.name isEqualToString:backup], "after switch: backup name listed");
+    CHECK([after.backups.firstObject.target isEqualToString:w.original], "after switch: backup target listed");
+
+    CSOperationResult *restored = CSRestoreBackup(w.links, CSCarrier1LinkName, backup, 0755);
+    CHECK(restored.ok, "restore: returns success");
+    CHECK([restored.resultingTarget isEqualToString:w.original], "restore: resulting target is original");
+    CHECK(CSPathIsSymlinkTo(link, w.original), "restore: active link points to original");
+    CHECK(restored.directoryModeAfter == 0755, "restore: requested 0755 is applied");
+    CHECK(restored.savedCurrentAs.length > 0, "restore: reports the saved current link");
+    CHECK(CSPathIsSymlinkTo([w.links stringByAppendingPathComponent:restored.savedCurrentAs], w.cmcc),
+          "restore: displaced link was kept");
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:[w.links stringByAppendingPathComponent:backup]],
+          "restore: backup name was consumed by the restored link");
+    CHECK([NSFileManager.defaultManager fileExistsAtPath:link], "restore: active link exists");
+    CHECK(restored.status.accessReady && restored.status.directoryMode == 0755,
+          "restore: status refreshed after restore");
+
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestSwitchWithoutLock(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"nolock");
+    NSString *link = CSLinkPath(w);
+    CSMakeSymlink(w.original, link);
+    NSString *backup = @"Carrier1Bundle.bundle.carrierswitch.first.bak";
+    CSOperationResult *result = CSSwitchLink(w.links, CSCarrier1LinkName, w.nonPublic, backup, NO);
+    CHECK(result.ok, "no-lock switch: success");
+    CHECK(!result.lockedAfter, "no-lock switch: not locked");
+    CHECK(result.directoryModeAfter == 0755, "no-lock switch: mode stayed 0755");
+    CHECK(CSPathIsSymlinkTo(link, w.nonPublic), "no-lock switch: target changed");
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestMissingTargetLeavesLinkUntouched(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"missingtarget");
+    NSString *link = CSLinkPath(w);
+    CSMakeSymlink(w.original, link);
+    NSString *missing = [w.root stringByAppendingPathComponent:@"does-not-exist"];
+    CSOperationResult *result = CSSwitchLink(w.links, CSCarrier1LinkName, missing, @"Carrier1Bundle.bundle.carrierswitch.x.bak", YES);
+    CHECK(!result.ok, "missing target: rejected");
+    CHECK([result.message containsString:@"目标不存在"], "missing target: useful message");
+    CHECK(CSPathIsSymlinkTo(link, w.original), "missing target: current link untouched");
+    CHECK(result.status.backups.count == 0, "missing target: no backup created");
+    CHECK(result.status.directoryMode == 0755, "missing target: mode untouched");
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestExistingBackupNameIsNotReplaced(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"collision");
+    NSString *link = CSLinkPath(w);
+    CSMakeSymlink(w.original, link);
+    NSString *backup = @"Carrier1Bundle.bundle.carrierswitch.collision.bak";
+    NSString *backupPath = [w.links stringByAppendingPathComponent:backup];
+    [@"sentinel" writeToFile:backupPath atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    CSOperationResult *result = CSSwitchLink(w.links, CSCarrier1LinkName, w.cmcc, backup, YES);
+    CHECK(!result.ok, "collision: switch rejected");
+    CHECK([result.message containsString:@"备份文件名已存在"], "collision: useful message");
+    CHECK(CSPathIsSymlinkTo(link, w.original), "collision: current link untouched");
+    NSString *sentinel = [NSString stringWithContentsOfFile:backupPath encoding:NSUTF8StringEncoding error:nil];
+    CHECK([sentinel isEqualToString:@"sentinel"], "collision: existing file not overwritten");
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestNonSymlinkLinkIsNotTouched(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"notlink");
+    NSString *link = CSLinkPath(w);
+    CSMakeDirectory(link);
+    NSString *sentinel = [link stringByAppendingPathComponent:@"keep.txt"];
+    [@"keep" writeToFile:sentinel atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    CSWorkspaceStatus *status = CSInspectWorkspace(w.links, CSCarrier1LinkName);
+    CHECK(status.linkKind == CSLinkKindDirectory, "non-symlink: inspect reports directory");
+    CSOperationResult *result = CSSwitchLink(w.links, CSCarrier1LinkName, w.cmcc, @"Carrier1Bundle.bundle.carrierswitch.n.bak", YES);
+    CHECK(!result.ok, "non-symlink: switch rejected");
+    CHECK([result.message containsString:@"不是符号链接"], "non-symlink: useful message");
+    CHECK([NSFileManager.defaultManager fileExistsAtPath:sentinel], "non-symlink: folder contents preserved");
+    CHECK(result.status.backups.count == 0, "non-symlink: no backup created");
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestMultipleSwitchesAndOriginalBackup(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"multiple");
+    NSString *link = CSLinkPath(w);
+    CSMakeSymlink(w.original, link);
+    NSString *first = @"Carrier1Bundle.bundle.carrierswitch.one.bak";
+    NSString *second = @"Carrier1Bundle.bundle.carrierswitch.two.bak";
+
+    CSOperationResult *one = CSSwitchLink(w.links, CSCarrier1LinkName, w.cmcc, first, YES);
+    CHECK(one.ok, "multiple: first switch success");
+    CSOperationResult *two = CSSwitchLink(w.links, CSCarrier1LinkName, w.nonPublic, second, YES);
+    CHECK(two.ok, "multiple: second switch success from locked directory");
+    CHECK(two.directoryModeBefore == 0555, "multiple: before mode reports currently locked 0555");
+    CHECK(two.directoryModeAfter == 0555, "multiple: locked again after second switch");
+    CHECK(CSPathIsSymlinkTo(link, w.nonPublic), "multiple: current target is second target");
+    CHECK(two.status.backups.count == 2, "multiple: both backups remain");
+    CHECK(CSPathIsSymlinkTo([w.links stringByAppendingPathComponent:first], w.original),
+          "multiple: first backup remains original");
+    CHECK(CSPathIsSymlinkTo([w.links stringByAppendingPathComponent:second], w.cmcc),
+          "multiple: second backup holds intermediate target");
+
+    CSOperationResult *restored = CSRestoreBackup(w.links, CSCarrier1LinkName, first, 0755);
+    CHECK(restored.ok, "multiple: restore original backup works");
+    CHECK([restored.resultingTarget isEqualToString:w.original], "multiple: restored to original");
+    CHECK(restored.directoryModeAfter == 0755, "multiple: directory unlocked after restore");
+    CHECK(CSPathIsSymlinkTo([w.links stringByAppendingPathComponent:second], w.cmcc),
+          "multiple: other backup still exists after restore");
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestManualBackupAndErrors(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"manual");
+    NSString *link = CSLinkPath(w);
+    CSMakeSymlink(w.cmcc, link);
+    NSString *manualBackup = @"Carrier1Bundle.bundle.bak";
+    CSMakeSymlink(w.original, [w.links stringByAppendingPathComponent:manualBackup]);
+
+    CSWorkspaceStatus *status = CSInspectWorkspace(w.links, CSCarrier1LinkName);
+    BOOL found = NO;
+    for (CSBackupItem *item in status.backups) {
+        if ([item.name isEqualToString:manualBackup] && [item.target isEqualToString:w.original]) found = YES;
+    }
+    CHECK(found, "manual: pre-existing .bak symlink is listed");
+    CSOperationResult *restored = CSRestoreBackup(w.links, CSCarrier1LinkName, manualBackup, 0755);
+    CHECK(restored.ok, "manual: restore from pre-existing .bak works");
+    CHECK(CSPathIsSymlinkTo(link, w.original), "manual: active link now original");
+    CHECK(restored.savedCurrentAs.length > 0, "manual: old active link kept");
+    CHECK(CSPathIsSymlinkTo([w.links stringByAppendingPathComponent:restored.savedCurrentAs], w.cmcc),
+          "manual: old active link points at CMCC");
+
+    CSWorkspaceStatus *missingWorkspace = CSInspectWorkspace([w.root stringByAppendingPathComponent:@"none"], CSCarrier1LinkName);
+    CHECK(!missingWorkspace.accessReady && !missingWorkspace.directoryExists,
+          "missing workspace: reports unavailable");
+    CHECK(missingWorkspace.accessError.length > 0, "missing workspace: has error text");
+
+    CSOperationResult *badName = CSSwitchLink(w.links, CSCarrier1LinkName, w.cmcc, @"bad/name", NO);
+    CHECK(!badName.ok, "invalid backup name: rejected");
+    CSOperationResult *badTarget = CSSwitchLink(w.links, CSCarrier1LinkName, @"relative/target", @"Carrier1Bundle.bundle.cs.bad.bak", NO);
+    CHECK(!badTarget.ok, "invalid target: rejected");
+    CSOperationResult *unknownRestore = CSRestoreBackup(w.links, CSCarrier1LinkName, @"Carrier1Bundle.bundle.carrierswitch.nope.bak", 0755);
+    CHECK(!unknownRestore.ok, "unknown backup: rejected");
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestDirectoryReadOnlyFailureRestoresMode(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"rollbackmode");
+    NSString *link = CSLinkPath(w);
+    CSMakeSymlink(w.original, link);
+    chmod(w.links.fileSystemRepresentation, 0555);
+    NSString *missing = [w.root stringByAppendingPathComponent:@"not-here"];
+    CSOperationResult *result = CSSwitchLink(w.links, CSCarrier1LinkName, missing, @"Carrier1Bundle.bundle.carrierswitch.nope.bak", YES);
+    CHECK(!result.ok, "rollback mode: missing target rejected");
+    CHECK(result.status.directoryMode == 0555, "rollback mode: original 0555 remains");
+    struct stat st;
+    CHECK(lstat(w.links.fileSystemRepresentation, &st) == 0 && (st.st_mode & 0777) == 0555,
+          "rollback mode: lstat sees 0555");
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestSecondSlotIsIndependent(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"slot2");
+    NSString *link1 = CSLinkPath(w);
+    NSString *link2 = [w.links stringByAppendingPathComponent:CSCarrier2LinkName];
+    CSMakeSymlink(w.original, link1);
+    CSMakeSymlink(w.nonPublic, link2);
+
+    CSWorkspaceStatus *firstBefore = CSInspectWorkspace(w.links, CSCarrier1LinkName);
+    CSWorkspaceStatus *secondBefore = CSInspectWorkspace(w.links, CSCarrier2LinkName);
+    CHECK([firstBefore.linkName isEqualToString:CSCarrier1LinkName], "slot2: first slot reports its link name");
+    CHECK([secondBefore.linkName isEqualToString:CSCarrier2LinkName], "slot2: second slot reports its link name");
+    CHECK([secondBefore.linkTarget isEqualToString:w.nonPublic], "slot2: initial second target");
+    CHECK(secondBefore.backups.count == 0, "slot2: no backups initially");
+
+    NSString *backup2 = @"Carrier2Bundle.bundle.carrierswitch.slot2.bak";
+    CSOperationResult *switched = CSSwitchLink(w.links, CSCarrier2LinkName, w.cmcc, backup2, YES);
+    CHECK(switched.ok, "slot2: switch succeeds");
+    CHECK(switched.directoryModeAfter == 0555, "slot2: shared directory locked");
+    CHECK([switched.status.linkName isEqualToString:CSCarrier2LinkName], "slot2: post status is for slot2");
+    CHECK(CSPathIsSymlinkTo(link1, w.original), "slot2: slot1 link is untouched");
+    CHECK(CSPathIsSymlinkTo(link2, w.cmcc), "slot2: slot2 link points to new target");
+    CHECK(CSPathIsSymlinkTo([w.links stringByAppendingPathComponent:backup2], w.nonPublic),
+          "slot2: second-slot backup has original target");
+
+    CSWorkspaceStatus *firstAfter = CSInspectWorkspace(w.links, CSCarrier1LinkName);
+    CSWorkspaceStatus *secondAfter = CSInspectWorkspace(w.links, CSCarrier2LinkName);
+    CHECK(firstAfter.backups.count == 0, "slot2: slot1 backup list excludes slot2 backups");
+    CHECK(secondAfter.backups.count == 1, "slot2: slot2 sees its backup");
+    CHECK([secondAfter.backups.firstObject.name isEqualToString:backup2], "slot2: listed backup name");
+    CHECK(firstAfter.directoryMode == 0555, "slot2: slot1 status sees shared directory lock");
+    CHECK([firstAfter.linkTarget isEqualToString:w.original], "slot2: slot1 target remains original");
+
+    CSOperationResult *restored = CSRestoreBackup(w.links, CSCarrier2LinkName, backup2, 0755);
+    CHECK(restored.ok, "slot2: restore succeeds");
+    CHECK(CSPathIsSymlinkTo(link1, w.original), "slot2: restore leaves slot1 untouched");
+    CHECK(CSPathIsSymlinkTo(link2, w.nonPublic), "slot2: second slot returned to original target");
+    CHECK(restored.directoryModeAfter == 0755, "slot2: restore requested mode");
+    CHECK([restored.status.linkName isEqualToString:CSCarrier2LinkName], "slot2: restore status is slot2");
+    CHECK(restored.savedCurrentAs.length > 0, "slot2: displaced second-slot link stored");
+    CHECK(CSPathIsSymlinkTo([w.links stringByAppendingPathComponent:restored.savedCurrentAs], w.cmcc),
+          "slot2: displaced link still points to CMCC");
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestCandidateResolutionAndLinkValidation(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"candidates");
+    NSString *link1 = CSLinkPath(w);
+    CSMakeSymlink(w.original, link1);
+    NSString *missing = [w.root stringByAppendingPathComponent:@"not-installed.bundle"];
+
+    NSString *resolved = CSTargetPathFromCandidates(@[missing, w.nonPublic]);
+    CHECK([resolved isEqualToString:w.nonPublic], "candidates: first existing path is selected");
+    NSString *noResolved = CSTargetPathFromCandidates(@[missing, [w.root stringByAppendingPathComponent:@"also-missing"]]);
+    CHECK(noResolved == nil, "candidates: nil when none exists");
+
+    NSString *backup = @"Carrier1Bundle.bundle.carrierswitch.candidate.bak";
+    CSOperationResult *result = CSSwitchLinkToCandidates(w.links, CSCarrier1LinkName,
+                                                         @[missing, w.nonPublic], backup, NO);
+    CHECK(result.ok, "candidates: switch uses the resolved candidate");
+    CHECK(CSPathIsSymlinkTo(link1, w.nonPublic), "candidates: link points to resolved path");
+    CHECK([result.resultingTarget isEqualToString:w.nonPublic], "candidates: result records resolved path");
+
+    CSOperationResult *bad = CSSwitchLinkToCandidates(w.links, CSCarrier1LinkName,
+                                                      @[missing], @"Carrier1Bundle.bundle.carrierswitch.none.bak", NO);
+    CHECK(!bad.ok, "candidates: fails when no target path exists");
+    CHECK([bad.message containsString:@"找不到可用的目标"], "candidates: useful failure message");
+    CHECK(CSPathIsSymlinkTo(link1, w.nonPublic), "candidates: failed resolution leaves current link untouched");
+
+    CSOperationResult *badLink = CSSwitchLink(w.links, @"Operator9Bundle.bundle", w.cmcc, backup, NO);
+    CHECK(!badLink.ok, "link validation: unknown link name rejected");
+    CSRemoveWorkspace(w);
+}
+
+static void CSTestUnverifiableTargetAllowsSwitch(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"unverifiable");
+    NSString *link1 = CSLinkPath(w);
+    CSMakeSymlink(w.original, link1);
+    NSString *protectedDir = [w.root stringByAppendingPathComponent:@"protected"];
+    CSMakeDirectory(protectedDir);
+    NSString *hiddenTarget = [protectedDir stringByAppendingPathComponent:@"46000"];
+    CSMakeDirectory(hiddenTarget);
+    chmod(protectedDir.fileSystemRepresentation, 0);
+    errno = 0;
+
+    CSOperationResult *result = CSSwitchLinkToCandidates(
+        w.links, CSCarrier1LinkName, @[hiddenTarget],
+        @"Carrier1Bundle.bundle.carrierswitch.unverifiable.bak", NO);
+    chmod(protectedDir.fileSystemRepresentation, 0755);
+
+    CHECK(result.ok, "unverifiable: switch proceeds when system path cannot be inspected");
+    CHECK(CSPathIsSymlinkTo(link1, hiddenTarget), "unverifiable: link points at the guide candidate");
+    CHECK(result.warnings.count >= 1, "unverifiable: result carries a verification warning");
+    CHECK(result.directoryModeAfter == 0755, "unverifiable: mode unchanged after non-locking switch");
+    CSRemoveWorkspace(w);
+}
+
+int main(void)
+{
+    @autoreleasepool {
+        CSTestInspectAndLockedSwitch();
+        CSTestSwitchWithoutLock();
+        CSTestMissingTargetLeavesLinkUntouched();
+        CSTestExistingBackupNameIsNotReplaced();
+        CSTestNonSymlinkLinkIsNotTouched();
+        CSTestMultipleSwitchesAndOriginalBackup();
+        CSTestManualBackupAndErrors();
+        CSTestDirectoryReadOnlyFailureRestoresMode();
+        CSTestSecondSlotIsIndependent();
+        CSTestCandidateResolutionAndLinkValidation();
+        CSTestUnverifiableTargetAllowsSwitch();
+    }
+    if (failures) {
+        fprintf(stderr, "\n%d of %d checks failed\n", failures, checks);
+        return 1;
+    }
+    printf("PASS: %d checks\n", checks);
+    return 0;
+}
