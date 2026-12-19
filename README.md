@@ -16,6 +16,8 @@
 
 构建产物不放进 git 历史，统一放在 [GitHub Releases](https://github.com/campsv/CarrierSwitch/releases/latest)。
 
+> 如果 1.4.0 在你的设备或场景下遇到问题，可回退到经过测试可用的 **[v1.2.3](https://github.com/campsv/CarrierSwitch/releases/tag/v1.2.3)**。
+
 | 文件 | 用途 | 安装方式 |
 | --- | --- | --- |
 | [CarrierSwitch.ipa](https://github.com/campsv/CarrierSwitch/releases/latest/download/CarrierSwitch.ipa) | 双通道版（App Group：worse_query 优先，hotd0g 回退） | 用 AltStore / SideStore / Sideloadly 等用你的证书重签；签名为 App Group 授权后安装 |
