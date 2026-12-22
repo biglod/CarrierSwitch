@@ -68,7 +68,8 @@ FOUNDATION_EXPORT CSWorkspaceStatus *CSInspectWorkspace(NSString *directoryPath,
                                                         NSString *linkName);
 
 /// Backs up linkName, creates a symlink to target, verifies it, and optionally
-/// removes every write bit from the BundleLinks directory.
+/// removes every write bit from the BundleLinks directory. After a verified
+/// switch only the newest automatic backup of this slot is kept.
 FOUNDATION_EXPORT CSOperationResult *CSSwitchLink(NSString *directoryPath,
                                                    NSString *linkName,
                                                    NSString *target,
@@ -90,7 +91,8 @@ FOUNDATION_EXPORT CSOperationResult *CSSetBundleLinksLocked(NSString *directoryP
                                                            NSString *linkName);
 
 /// Restores one of the backup symlinks found by CSInspectWorkspace. The
-/// currently active link is kept under a generated name. The directory mode
+/// currently active link is kept under a generated name and becomes the slot's
+/// only automatic backup. Hand-made backups are never removed. The directory mode
 /// is restored to restoreDirectoryMode after the operation.
 FOUNDATION_EXPORT CSOperationResult *CSRestoreBackup(NSString *directoryPath,
                                                      NSString *linkName,

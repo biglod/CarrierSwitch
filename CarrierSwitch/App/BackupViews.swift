@@ -13,7 +13,7 @@ struct BackupSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeading("备份与恢复", subtitle: "原始配置可以随时找回")
+            SectionHeading("备份与恢复", subtitle: "每张卡只保留最新一份自动备份")
 
             Card(padding: 16) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -33,7 +33,7 @@ struct BackupSectionView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("还没有备份")
                                     .font(.subheadline.weight(.semibold))
-                                Text("第一次切换时会自动把当前的符号链接保存为备份。")
+                                Text("切换时会自动把当前的符号链接保存为备份。")
                                     .font(.caption)
                                     .foregroundColor(Color.csMuted)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -91,7 +91,7 @@ struct BackupSectionView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("恢复到 \(descriptor.fullName)")
                         .font(.subheadline.weight(.semibold))
-                    Text("原始指向 · \(descriptor.code) · 备份于 \(backupDate(record.createdAt))")
+                    Text("上一次的配置 · \(descriptor.code) · 备份于 \(backupDate(record.createdAt))")
                         .font(.caption)
                         .foregroundColor(Color.csMuted)
                         .lineLimit(2)
@@ -137,7 +137,7 @@ struct BackupSectionView: View {
     private func restoreConfirmationMessage(_ prompt: RestorePrompt) -> String {
         let descriptor = CarrierDescriptor.describe(prompt.target)
         let mode = String(format: "%04o", prompt.originalDirectoryMode)
-        return "\(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 将指向 \(descriptor.fullName)（\(descriptor.code)）。\n\n当前链接会另存为备份，不会丢失。完成后 BundleLinks 的权限会恢复为 \(mode)。\n\n重启 iPhone 后生效。"
+        return "\(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 将指向 \(descriptor.fullName)（\(descriptor.code)）。\n\n当前链接会另存为备份，并取代这张卡之前的自动备份。完成后 BundleLinks 的权限会恢复为 \(mode)。\n\n重启 iPhone 后生效。"
     }
 }
 
@@ -155,7 +155,7 @@ struct AllBackupsView: View {
                         if model.backups.isEmpty {
                             emptyState
                         } else {
-                            Text("只显示 \(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 备份。恢复不会删除当前配置：它会被另存为新的备份。重启 iPhone 后生效。")
+                            Text("只显示 \(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 备份。自动备份只保留最新一份，手工备份不会被清理。恢复时，当前配置会另存为新的自动备份。重启 iPhone 后生效。")
                                 .font(.footnote)
                                 .foregroundColor(Color.csMuted)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -183,7 +183,7 @@ struct AllBackupsView: View {
         .alert(item: $restorePrompt) { prompt in
             Alert(
                 title: Text("恢复这个备份？"),
-                message: Text("\(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 将指向 \(CarrierDescriptor.describe(prompt.target).fullName)（\(CarrierDescriptor.describe(prompt.target).code)）。\n\n当前链接会另存为备份。重启 iPhone 后生效。"),
+                message: Text("\(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 将指向 \(CarrierDescriptor.describe(prompt.target).fullName)（\(CarrierDescriptor.describe(prompt.target).code)）。\n\n当前链接会另存为备份，并取代这张卡之前的自动备份。重启 iPhone 后生效。"),
                 primaryButton: .cancel(Text("取消")),
                 secondaryButton: .default(Text("恢复")) {
                     let name = prompt.name

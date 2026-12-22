@@ -524,7 +524,7 @@ struct ContentView: View {
     private var switchConfirmationMessage: String {
         var lines: [String] = []
         lines.append("将把 \(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 从 \(model.currentDescriptor.fullName)（\(model.currentDescriptor.code)）改为 \(model.selectedDescriptor.fullName)（\(model.selectedDescriptor.code)）。")
-        lines.append("原链接会保存为备份，可随时恢复。")
+        lines.append("当前链接会保存为备份，并取代这张卡之前的自动备份。")
         if model.lockAfterSwitch {
             lines.append("成功后会把 BundleLinks 目录权限设为 0555（关闭写入）。")
         }

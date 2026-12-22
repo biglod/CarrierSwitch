@@ -252,6 +252,8 @@ final class CarrierSwitchModel: ObservableObject {
     private var didRunDiagnosticSwitch = false
     private var statusBySlot: [Int: CSWorkspaceStatus] = [:]
     private var slotWasManuallySelected = false
+    /// Bumped by every write so a refresh that started earlier is discarded.
+    private var writeGeneration = 0
 
     init() {
         let processArguments = ProcessInfo.processInfo.arguments
@@ -506,6 +508,7 @@ final class CarrierSwitchModel: ObservableObject {
         if isDemoMode || isRefreshing || isWorking { return }
         isRefreshing = true
         let path = directory
+        let generation = writeGeneration
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let first = CSInspectWorkspace(path, CSCarrier1LinkName)
             let second = CSInspectWorkspace(path, CSCarrier2LinkName)
@@ -513,6 +516,12 @@ final class CarrierSwitchModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isRefreshing = false
+                guard generation == self.writeGeneration else {
+                    // Read before or during a write: adopting it would drop
+                    // the backup record that write just saved.
+                    self.refresh()
+                    return
+                }
                 self.adopt([1: first, 2: second])
                 self.applyTelephonyDetection(telephony)
                 self.persistDiagnostics()
@@ -591,6 +600,7 @@ final class CarrierSwitchModel: ObservableObject {
 
         let slot = selectedSlot
         isWorking = true
+        writeGeneration += 1
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = CSSetBundleLinksLocked(self?.directory ?? CSCarrierBundleLinksPath,
                                                 locked,
@@ -625,6 +635,7 @@ final class CarrierSwitchModel: ObservableObject {
         #endif
         let lock = lockAfterSwitch
         isWorking = true
+        writeGeneration += 1
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = CSSwitchLinkToCandidates(self?.directory ?? CSCarrierBundleLinksPath,
                                                    slot.linkName,
@@ -636,8 +647,9 @@ final class CarrierSwitchModel: ObservableObject {
                 self.isWorking = false
                 self.applyStatus(result.status, slot: slot)
                 if result.ok {
-                    if !self.backupRecords.contains(where: { $0.slot == slot.rawValue }),
-                       let backupName = result.backupName,
+                    // The engine keeps one automatic backup, so the record
+                    // always follows the newest one.
+                    if let backupName = result.backupName,
                        let previousTarget = result.previousTarget {
                         let record = BackupRecord(
                             name: backupName,
@@ -693,6 +705,7 @@ final class CarrierSwitchModel: ObservableObject {
         }
         #endif
         isWorking = true
+        writeGeneration += 1
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = CSRestoreBackup(self?.directory ?? CSCarrierBundleLinksPath,
                                          slot.linkName, name, mode)
@@ -701,11 +714,18 @@ final class CarrierSwitchModel: ObservableObject {
                 self.isWorking = false
                 self.applyStatus(result.status, slot: slot)
                 if result.ok {
-                    if let index = self.backupRecords.firstIndex(where: {
-                        $0.slot == slot.rawValue && $0.name == name
-                    }) {
-                        self.backupRecords.remove(at: index)
-                        self.saveBackupRecords()
+                    // The link that was just replaced is now the only
+                    // automatic backup. Without one, refresh() drops a record
+                    // whose file is gone.
+                    if let savedName = result.savedCurrentAs,
+                       let previousTarget = result.previousTarget {
+                        self.replaceBackupRecord(BackupRecord(
+                            name: savedName,
+                            target: previousTarget,
+                            originalDirectoryMode: result.directoryModeAfter,
+                            createdAt: Date(),
+                            slot: slot.rawValue
+                        ))
                     }
                     self.operationSummary = self.summary(from: result, kind: .restored, slot: slot)
                     self.refresh()
@@ -964,7 +984,7 @@ final class CarrierSwitchModel: ObservableObject {
             let item = CSBackupItem()
             item.name = backupName
             item.target = oldTarget
-            status.backups = [item] + status.backups.filter { $0.name != backupName }
+            status.backups = [item]
             status.linkTarget = target.candidatePaths[0]
             status.linkTargetExists = true
             status.linkTargetIsDirectory = true
@@ -973,11 +993,9 @@ final class CarrierSwitchModel: ObservableObject {
             self.status = status
             self.statusBySlot[slot.rawValue] = status
             self.isWorking = false
-            if !self.backupRecords.contains(where: { $0.slot == slot.rawValue }) {
-                self.backupRecords.append(BackupRecord(name: backupName, target: oldTarget,
-                                                       originalDirectoryMode: 0o755, createdAt: Date(),
-                                                       slot: slot.rawValue))
-            }
+            self.replaceBackupRecord(BackupRecord(name: backupName, target: oldTarget,
+                                                  originalDirectoryMode: 0o755, createdAt: Date(),
+                                                  slot: slot.rawValue))
             let before = CarrierDescriptor.describe(oldTarget)
             let after = CarrierDescriptor.from(target: target)
             self.operationSummary = OperationSummary(
@@ -1004,16 +1022,14 @@ final class CarrierSwitchModel: ObservableObject {
             let replaced = CSBackupItem()
             replaced.name = "\(slot.linkName).carrierswitch.replaced-demo.bak"
             replaced.target = oldTarget
-            status.backups = [replaced] + status.backups.filter { $0.name != name }
+            status.backups = [replaced]
             self.mutateDemoMode(0o755)
             self.status = status
             self.statusBySlot[slot.rawValue] = status
             self.isWorking = false
-            if let index = self.backupRecords.firstIndex(where: {
-                $0.slot == slot.rawValue && $0.name == name
-            }) {
-                self.backupRecords.remove(at: index)
-            }
+            self.replaceBackupRecord(BackupRecord(name: replaced.name, target: oldTarget,
+                                                  originalDirectoryMode: 0o755, createdAt: Date(),
+                                                  slot: slot.rawValue))
             let before = CarrierDescriptor.describe(oldTarget)
             let after = CarrierDescriptor.describe(target)
             self.operationSummary = OperationSummary(

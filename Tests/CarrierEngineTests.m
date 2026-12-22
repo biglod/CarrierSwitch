@@ -420,6 +420,80 @@ static void CSTestManualLockToggle(void)
     CSRemoveWorkspace(w);
 }
 
+static NSArray<NSString *> *CSBackupNames(CSTestWorkspace w, NSString *linkName)
+{
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (CSBackupItem *item in CSInspectWorkspace(w.links, linkName).backups) [names addObject:item.name];
+    return names;
+}
+
+static void CSTestOnlyNewestAutomaticBackupIsKept(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"prune");
+    NSString *link1 = CSLinkPath(w);
+    CSMakeSymlink(w.original, link1);
+    CSMakeSymlink(w.original, [w.links stringByAppendingPathComponent:CSCarrier2LinkName]);
+    NSString *first = @"Carrier1Bundle.bundle.carrierswitch-20261219-100000-AAAAAA.bak";
+    NSString *second = @"Carrier1Bundle.bundle.carrierswitch-20261219-110000-BBBBBB.bak";
+    NSString *third = @"Carrier1Bundle.bundle.carrierswitch-20261219-120000-CCCCCC.bak";
+    NSString *slot2 = @"Carrier2Bundle.bundle.carrierswitch-20261219-100000-DDDDDD.bak";
+    NSString *manual = @"Carrier1Bundle.bundle.bak";
+    NSString *oldReplaced = @"Carrier1Bundle.bundle.carrierswitch.replaced-1700000000";
+    NSString *regular = @"Carrier1Bundle.bundle.carrierswitch-notalink.bak";
+    NSString *regularPath = [w.links stringByAppendingPathComponent:regular];
+    CSMakeSymlink(w.nonPublic, [w.links stringByAppendingPathComponent:manual]);
+    CSMakeSymlink(w.nonPublic, [w.links stringByAppendingPathComponent:oldReplaced]);
+    [@"keep" writeToFile:regularPath atomically:NO encoding:NSUTF8StringEncoding error:nil];
+
+    CHECK(CSSwitchLink(w.links, CSCarrier2LinkName, w.cmcc, slot2, NO).ok, "prune: slot2 switch");
+    CHECK([CSBackupNames(w, CSCarrier1LinkName) containsObject:oldReplaced],
+          "prune: slot2 switch leaves slot1 backups alone");
+
+    CSOperationResult *one = CSSwitchLink(w.links, CSCarrier1LinkName, w.cmcc, first, YES);
+    CHECK(one.ok && one.warnings.count == 0, "prune: first switch has no warnings");
+    NSSet *expected = [NSSet setWithArray:@[first, manual]];
+    CHECK([[NSSet setWithArray:CSBackupNames(w, CSCarrier1LinkName)] isEqualToSet:expected],
+          "prune: older replaced link removed, manual backup kept");
+
+    CSOperationResult *two = CSSwitchLink(w.links, CSCarrier1LinkName, w.nonPublic, second, YES);
+    CHECK(two.ok && two.directoryModeAfter == 0555, "prune: works from a locked directory and locks again");
+    expected = [NSSet setWithArray:@[second, manual]];
+    CHECK([[NSSet setWithArray:CSBackupNames(w, CSCarrier1LinkName)] isEqualToSet:expected],
+          "prune: only the newest automatic backup remains");
+    CHECK(CSPathIsSymlinkTo([w.links stringByAppendingPathComponent:second], w.cmcc),
+          "prune: newest backup holds the previous target");
+    CHECK([NSFileManager.defaultManager fileExistsAtPath:w.original], "prune: backup target itself is untouched");
+
+    NSString *missing = [w.root stringByAppendingPathComponent:@"missing"];
+    CHECK(!CSSwitchLink(w.links, CSCarrier1LinkName, missing, third, YES).ok, "prune: failed switch rejected");
+    CHECK([[NSSet setWithArray:CSBackupNames(w, CSCarrier1LinkName)] isEqualToSet:expected],
+          "prune: failed switch removes nothing");
+
+    CSOperationResult *restored = CSRestoreBackup(w.links, CSCarrier1LinkName, second, 0755);
+    CHECK(restored.ok && restored.warnings.count == 0, "prune: restore succeeds");
+    CHECK(CSPathIsSymlinkTo(link1, w.cmcc), "prune: restored target is live");
+    expected = [NSSet setWithArray:@[restored.savedCurrentAs ?: @"", manual]];
+    CHECK([[NSSet setWithArray:CSBackupNames(w, CSCarrier1LinkName)] isEqualToSet:expected],
+          "prune: restore leaves one automatic backup");
+
+    CSOperationResult *fromManual = CSRestoreBackup(w.links, CSCarrier1LinkName, manual, 0755);
+    CHECK(fromManual.ok, "prune: restore from manual backup");
+    CHECK([CSBackupNames(w, CSCarrier1LinkName) isEqualToArray:@[fromManual.savedCurrentAs ?: @""]],
+          "prune: previous automatic backup replaced by the newest one");
+
+    // With no live link there is no newer backup, so nothing may be removed.
+    unlink(link1.fileSystemRepresentation);
+    CSMakeSymlink(w.cmcc, [w.links stringByAppendingPathComponent:third]);
+    CSOperationResult *fromMissing = CSRestoreBackup(w.links, CSCarrier1LinkName, third, 0755);
+    CHECK(fromMissing.ok && !fromMissing.savedCurrentAs, "prune: restore into a missing link");
+    CHECK([CSBackupNames(w, CSCarrier1LinkName) isEqualToArray:@[fromManual.savedCurrentAs ?: @""]],
+          "prune: other backup survives when no newer one was made");
+
+    CHECK([NSFileManager.defaultManager fileExistsAtPath:regularPath], "prune: non-symlink with a matching name is kept");
+    CHECK([CSBackupNames(w, CSCarrier2LinkName) isEqualToArray:@[slot2]], "prune: slot2 backup is untouched");
+    CSRemoveWorkspace(w);
+}
+
 int main(void)
 {
     @autoreleasepool {
@@ -435,6 +509,7 @@ int main(void)
         CSTestCandidateResolutionAndLinkValidation();
         CSTestUnverifiableTargetAllowsSwitch();
         CSTestManualLockToggle();
+        CSTestOnlyNewestAutomaticBackupIsKept();
     }
     if (failures) {
         fprintf(stderr, "\n%d of %d checks failed\n", failures, checks);

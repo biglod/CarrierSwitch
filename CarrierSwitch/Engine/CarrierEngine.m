@@ -241,6 +241,43 @@ static BOOL CSSetDirectoryMode(NSString *directory, unsigned int mode, NSString 
     return ok;
 }
 
+/// Only names this app generates: "<link>.carrierswitch-….bak" from a switch
+/// and "<link>.carrierswitch.replaced-…" from a restore. Backups the user made
+/// by hand never match.
+static BOOL CSIsAutomaticBackupName(NSString *name, NSString *linkName)
+{
+    NSString *switchPrefix = [linkName stringByAppendingString:@".carrierswitch-"];
+    NSString *restorePrefix = [linkName stringByAppendingString:@".carrierswitch.replaced-"];
+    return ([name hasPrefix:switchPrefix] && [name hasSuffix:@".bak"]) || [name hasPrefix:restorePrefix];
+}
+
+/// Keeps one automatic backup per slot. Call only after the new live link was
+/// read back successfully and while the directory is still writable. A failure
+/// leaves an extra backup behind, so it is a warning and not an error.
+static void CSPruneAutomaticBackups(NSString *directory,
+                                    NSString *linkName,
+                                    NSString *keepName,
+                                    NSMutableArray<NSString *> *warnings)
+{
+    struct stat keepStat;
+    NSString *keepPath = [directory stringByAppendingPathComponent:keepName];
+    NSArray<NSString *> *names = wq_list(directory, NULL);
+    if (!names || !CSLstat(keepPath, &keepStat) || !S_ISLNK(keepStat.st_mode)) {
+        [warnings addObject:@"无法确认最新备份，旧的自动备份未清理"];
+        return;
+    }
+    for (NSString *name in names) {
+        if ([name isEqualToString:keepName] || !CSIsAutomaticBackupName(name, linkName)) continue;
+        NSString *path = [directory stringByAppendingPathComponent:name];
+        struct stat st;
+        if (!CSLstat(path, &st) || !S_ISLNK(st.st_mode)) continue;
+        NSString *error = nil;
+        if (!wq_delete_expecting(path, wq_identity_for_stat(&st), &error)) {
+            [warnings addObject:[NSString stringWithFormat:@"旧的自动备份 %@ 未能清理：%@", name, error ?: @"unknown"]];
+        }
+    }
+}
+
 static NSString *CSUniqueReplacementName(NSString *directory, NSString *linkName)
 {
     NSString *base = [NSString stringWithFormat:@"%@.carrierswitch.replaced-%lld",
@@ -468,6 +505,8 @@ static CSOperationResult *CSSwitchLinkInternal(NSString *directoryPath,
         result.directoryModeAfter = after.directoryMode;
         return result;
     }
+
+    CSPruneAutomaticBackups(directory, linkName, backupName, warnings);
 
     BOOL locked = NO;
     if (lockDirectory) {
@@ -738,6 +777,10 @@ CSOperationResult *CSRestoreBackup(NSString *directoryPath,
         result.warnings = warnings.copy;
         return result;
     }
+
+    // savedName is nil when there was no live link to set aside. No newer
+    // backup exists then, so the remaining ones stay.
+    if (savedName) CSPruneAutomaticBackups(directory, linkName, savedName, warnings);
 
     NSString *permissionError = nil;
     if (!CSSetDirectoryMode(directory, requestedMode, &permissionError)) {
