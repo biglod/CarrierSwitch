@@ -9,9 +9,8 @@ Changes: one automatic backup per slot, and deleting backups by hand.
   the real one on macOS for every push to `main`; see the CI badge in the README.
 - `Scripts/build_ipa.sh` built all three arm64 packages from the same app code,
   before the version number was raised.
-- The maintainer reported no problems with that build. Whether each step was
-  tried on a physical iPhone, and on which model and iOS version, was not
-  recorded.
+- The maintainer tested that build on a physical iPhone 17 and reported no
+  problems. The iOS version and the individual steps were not recorded.
 - Not recorded: a run of the XCUITest suite for this version, including the new
   `testDeleteOldAndSingleBackups`.
 
