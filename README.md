@@ -16,16 +16,16 @@
 
 构建产物不放进 git 历史，统一放在 [GitHub Releases](https://github.com/campsv/CarrierSwitch/releases/latest)。
 
-> 如果 1.4.0 在你的设备或场景下遇到问题，可回退到经过测试可用的 **[v1.2.3](https://github.com/campsv/CarrierSwitch/releases/tag/v1.2.3)**。
+> 如果 1.5.0 在你的设备或场景下遇到问题，可回退到经过测试可用的 **[v1.2.3](https://github.com/campsv/CarrierSwitch/releases/tag/v1.2.3)**。
 
 | 文件 | 用途 | 安装方式 |
 | --- | --- | --- |
 | [CarrierSwitch.ipa](https://github.com/campsv/CarrierSwitch/releases/latest/download/CarrierSwitch.ipa) | 双通道版（App Group：worse_query 优先，hotd0g 回退） | 用 AltStore / SideStore / Sideloadly 等用你的证书重签；签名为 App Group 授权后安装 |
 | [CarrierSwitch-hotd0g-only.ipa](https://github.com/campsv/CarrierSwitch/releases/latest/download/CarrierSwitch-hotd0g-only.ipa) | 无 App Group 的备选版（只走 hotd0g） | 签名器不能授权 App Group 时使用 |
 | [CarrierSwitch-trollstore.tipa](https://github.com/campsv/CarrierSwitch/releases/latest/download/CarrierSwitch-trollstore.tipa) | TrollStore 版（no-sandbox 直写） | 分享给 TrollStore 安装；不要拿去普通自签 |
-| [源码 zip](https://github.com/campsv/CarrierSwitch/archive/refs/tags/v1.4.0.tar.gz) | 对应源码（GPL 合规） | 解压后按「从源码构建」操作 |
+| [源码 zip](https://github.com/campsv/CarrierSwitch/archive/refs/tags/v1.5.0.tar.gz) | 对应源码（GPL 合规） | 解压后按「从源码构建」操作 |
 
-版本 **1.4.0 (9)**，Bundle ID `com.aaron.carrierswitch`，最低系统 iOS 15.0，arm64。SHA-256 见 [Releases](https://github.com/campsv/CarrierSwitch/releases/latest) 中的 `SHA256SUMS.txt`。
+版本 **1.5.0 (10)**，Bundle ID `com.aaron.carrierswitch`，最低系统 iOS 15.0，arm64。SHA-256 见 [Releases](https://github.com/campsv/CarrierSwitch/releases/latest) 中的 `SHA256SUMS.txt`。
 
 ## 两条访问链：worse_query + hotd0g
 
@@ -158,8 +158,8 @@ App 内嵌的是 WQ Files 的两套访问层，不是只留了名字。标准版
 
 在本机（macOS 27.2.1，Xcode 27.2，iPhone 17 的 iOS 27.2 模拟器）验证了；详细记录见 [VERIFICATION.md](VERIFICATION.md)：
 
-- 主机端文件引擎测试：**118 项检查通过**（`Scripts/test_host.sh`）。覆盖卡2 独立切换/备份隔离、候选路径解析、卡槽链接名校验、无法读取目标目录时的回退，以及目录锁/解锁。
-- **6 条 XCUITest 全部通过**：卡1切换、卡2 → CMHK 切换、自动识别当前数据卡并用「用数据卡」切回、总开关锁定拦截与解锁后自动锁回、无权限→诊断、历史备份→恢复。
+- 主机端文件引擎测试：**170 项检查**（`Scripts/test_host.sh`），主分支每次更新都由 GitHub Actions 在 macOS 上运行。覆盖卡2 独立切换/备份隔离、候选路径解析、卡槽链接名校验、无法读取目标目录时的回退，目录锁/解锁，以及自动清理和手动删除备份。
+- **1.4.0 的 6 条 XCUITest 全部通过**：卡1切换、卡2 → CMHK 切换、自动识别当前数据卡并用「用数据卡」切回、总开关锁定拦截与解锁后自动锁回、无权限→诊断、历史备份→恢复。1.5.0 新增 1 条删除备份的 XCUITest，目前没有运行记录。
 - Release arm64 构建成功；三个包分别经过 `codesign --verify --deep --strict`；App Group、空 entitlement、TrollStore entitlement 均已回读检查。
 
 **真机覆盖有限**：开发期间在一台 iPhone 17 Pro（iOS 27.3）上看到过自动识别与切换成功，但只有一个系统版本的反馈。真机上的 worse_query / hotd0g、重启后的运营商显示和网络效果仍需按你的设备确认；模拟器无法验证 private sandbox escape，也无法验证真实的 carrier bundle。

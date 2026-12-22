@@ -1,5 +1,24 @@
 # Verification record
 
+## 1.5.0 (10) — 2026-12-22
+
+Changes: one automatic backup per slot, and deleting backups by hand.
+
+- Filesystem engine: 170 checks. They passed on Linux against a simplified
+  stand-in for the access layer. GitHub Actions runs `Scripts/test_host.sh` with
+  the real one on macOS for every push to `main`; see the CI badge in the README.
+- `Scripts/build_ipa.sh` built all three arm64 packages from the same app code,
+  before the version number was raised.
+- The maintainer reported no problems with that build. Whether each step was
+  tried on a physical iPhone, and on which model and iOS version, was not
+  recorded.
+- Not recorded: a run of the XCUITest suite for this version, including the new
+  `testDeleteOldAndSingleBackups`.
+
+Everything below was recorded for 1.4.0.
+
+## 1.4.0 (9)
+
 Date: 2026-12-19 (Asia/Shanghai)
 
 Environment:

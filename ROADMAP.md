@@ -17,13 +17,14 @@ CarrierSwitch 是一个给双卡 iPhone 用的 carrier bundle 链接切换器：
 5. **本地优先**：不联网、不上传诊断、不做遥测。
 6. **保留上游信用**：worse_query、hotd0g、WQ Files 的来源和 GPL 声明保留在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-## 当前基线：1.4.0
+## 当前基线：1.5.0
 
 - 卡1 / 卡2，CMCC / CMHK / CTM / NonPublic 四个目标
 - 当前蜂窝数据卡自动识别，失败时回退手动
 - `BundleLinks` 总开关：锁定 `0555` / 临时解锁 `0755`
 - 切卡成功后按“切换后锁定 BundleLinks”自动锁回，总开关同步关闭
 - 切换前备份、恢复、全部历史备份；两张卡的备份按卡槽隔离
+- 每张卡只保留最新一份自动备份；历史备份可单独删除或一次清理
 - worse_query 优先、hotd0g 回退，以及无沙盒的 TrollStore 变体
 - 信息与诊断页、持久化诊断文本（`Documents/CarrierSwitchDiagnostics.txt`）
 
