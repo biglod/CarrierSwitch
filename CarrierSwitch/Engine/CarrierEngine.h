@@ -24,6 +24,10 @@ typedef NS_ENUM(NSInteger, CSLinkKind) {
 @interface CSBackupItem : NSObject
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, copy) NSString *target;
+/// YES for names this app generates, NO for backups made by hand.
+@property (nonatomic, assign) BOOL automatic;
+/// When the link got its backup name (the inode change time).
+@property (nonatomic, assign) time_t savedAt;
 @end
 
 @interface CSWorkspaceStatus : NSObject
@@ -38,6 +42,7 @@ typedef NS_ENUM(NSInteger, CSLinkKind) {
 @property (nonatomic, copy, nullable) NSString *linkTarget;
 @property (nonatomic, assign) BOOL linkTargetExists;
 @property (nonatomic, assign) BOOL linkTargetIsDirectory;
+/// This slot's backup symlinks, newest first.
 @property (nonatomic, copy) NSArray<CSBackupItem *> *backups;
 @property (nonatomic, copy) NSString *hotdogStatus;
 @property (nonatomic, assign) NSInteger hotdogCarrierState;
@@ -98,6 +103,15 @@ FOUNDATION_EXPORT CSOperationResult *CSRestoreBackup(NSString *directoryPath,
                                                      NSString *linkName,
                                                      NSString *backupName,
                                                      unsigned int restoreDirectoryMode);
+
+/// Deletes the named backup symlinks of one slot, automatic or hand-made. The
+/// carrier bundles they point to are never touched. Nothing is deleted when a
+/// name is not a listed backup, or when the live link is missing or not a
+/// symlink, because a backup is then the only way back. A locked directory is
+/// unlocked for the deletion and gets its mode back afterwards.
+FOUNDATION_EXPORT CSOperationResult *CSDeleteBackups(NSString *directoryPath,
+                                                     NSString *linkName,
+                                                     NSArray<NSString *> *backupNames);
 
 /// Human-readable description of a carrier path, used by the UI.
 FOUNDATION_EXPORT NSString *CSDisplayNameForTarget(NSString *_Nullable target);

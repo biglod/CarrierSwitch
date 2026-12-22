@@ -31,9 +31,11 @@ struct BackupSectionView: View {
                             .frame(width: 38, height: 38)
 
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("还没有备份")
+                                Text(model.backups.isEmpty ? "还没有备份" : "没有最近一次的备份记录")
                                     .font(.subheadline.weight(.semibold))
-                                Text("切换时会自动把当前的符号链接保存为备份。")
+                                Text(model.backups.isEmpty
+                                     ? "切换时会自动把当前的符号链接保存为备份。"
+                                     : "可以在全部历史备份里选择一份恢复。")
                                     .font(.caption)
                                     .foregroundColor(Color.csMuted)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -141,10 +143,27 @@ struct BackupSectionView: View {
     }
 }
 
+/// One alert at a time: iOS 15 shows only the last `.alert(item:)` on a view.
+private enum BackupListAlert: Identifiable {
+    case restore(RestorePrompt)
+    case delete(CSBackupItem)
+    case cleanUp([CSBackupItem])
+    case problem(ModelAlert)
+
+    var id: String {
+        switch self {
+        case .restore(let prompt): return "restore-\(prompt.id)"
+        case .delete(let item): return "delete-\(item.name)"
+        case .cleanUp: return "clean-up"
+        case .problem(let alert): return "problem-\(alert.id)"
+        }
+    }
+}
+
 struct AllBackupsView: View {
     @EnvironmentObject private var model: CarrierSwitchModel
     @Environment(\.dismiss) private var dismiss
-    @State private var restorePrompt: RestorePrompt?
+    @State private var activeAlert: BackupListAlert?
 
     var body: some View {
         NavigationView {
@@ -155,11 +174,15 @@ struct AllBackupsView: View {
                         if model.backups.isEmpty {
                             emptyState
                         } else {
-                            Text("只显示 \(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 备份。自动备份只保留最新一份，手工备份不会被清理。恢复时，当前配置会另存为新的自动备份。重启 iPhone 后生效。")
+                            Text("只显示 \(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 备份。自动备份只保留最新一份，手工备份不会被自动清理。删除备份不影响当前配置。恢复时，当前配置会另存为新的自动备份。重启 iPhone 后生效。")
                                 .font(.footnote)
                                 .foregroundColor(Color.csMuted)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 2)
+
+                            if !model.oldAutomaticBackups.isEmpty {
+                                cleanUpButton
+                            }
 
                             ForEach(model.backups, id: \.name) { item in
                                 backupRow(item)
@@ -180,20 +203,87 @@ struct AllBackupsView: View {
             }
         }
         .navigationViewStyle(.stack)
-        .alert(item: $restorePrompt) { prompt in
-            Alert(
-                title: Text("恢复这个备份？"),
-                message: Text("\(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 将指向 \(CarrierDescriptor.describe(prompt.target).fullName)（\(CarrierDescriptor.describe(prompt.target).code)）。\n\n当前链接会另存为备份，并取代这张卡之前的自动备份。重启 iPhone 后生效。"),
-                primaryButton: .cancel(Text("取消")),
-                secondaryButton: .default(Text("恢复")) {
-                    let name = prompt.name
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                        model.restoreBackup(named: name)
-                    }
-                }
-            )
+        .alert(item: $activeAlert) { alert in
+            switch alert {
+            case .restore(let prompt): return restoreAlert(prompt)
+            case .delete(let item): return deleteAlert(item)
+            case .cleanUp(let items): return cleanUpAlert(items)
+            case .problem(let problem):
+                return Alert(title: Text(problem.title),
+                             message: Text(problem.message),
+                             dismissButton: .default(Text("知道了")))
+            }
         }
+    }
+
+    private func restoreAlert(_ prompt: RestorePrompt) -> Alert {
+        let descriptor = CarrierDescriptor.describe(prompt.target)
+        return Alert(
+            title: Text("恢复这个备份？"),
+            message: Text("\(model.selectedSlot.title) 的 \(model.selectedSlot.linkName) 将指向 \(descriptor.fullName)（\(descriptor.code)）。\n\n当前链接会另存为备份，并取代这张卡之前的自动备份。重启 iPhone 后生效。"),
+            primaryButton: .cancel(Text("取消")),
+            secondaryButton: .default(Text("恢复")) {
+                let name = prompt.name
+                dismiss()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    model.restoreBackup(named: name)
+                }
+            }
+        )
+    }
+
+    private func deleteAlert(_ item: CSBackupItem) -> Alert {
+        let descriptor = CarrierDescriptor.describe(item.target)
+        var message = "将删除 \(model.selectedSlot.title) 指向 \(descriptor.fullName)（\(descriptor.code)）的备份，删除后无法找回。当前配置不受影响。"
+        if model.backups.count == 1 {
+            message += "\n\n这是这张卡仅剩的一份备份。"
+        }
+        return Alert(
+            title: Text("删除这个备份？"),
+            message: Text(message),
+            primaryButton: .cancel(Text("取消")),
+            secondaryButton: .destructive(Text("删除")) { delete([item]) }
+        )
+    }
+
+    private func cleanUpAlert(_ items: [CSBackupItem]) -> Alert {
+        Alert(
+            title: Text("删除 \(items.count) 份旧的自动备份？"),
+            message: Text("\(model.selectedSlot.title) 只保留最新一份自动备份，删除后无法找回。手工备份和当前配置不受影响。"),
+            primaryButton: .cancel(Text("取消")),
+            secondaryButton: .destructive(Text("删除")) { delete(items) }
+        )
+    }
+
+    private func delete(_ items: [CSBackupItem]) {
+        model.deleteBackups(named: items.map(\.name)) { problem in
+            guard let problem else { return }
+            // Wait until the confirmation is gone, or the next alert is dropped.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                activeAlert = .problem(problem)
+            }
+        }
+    }
+
+    private var cleanUpButton: some View {
+        Button {
+            activeAlert = .cleanUp(model.oldAutomaticBackups)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "trash")
+                Text("删除旧的自动备份（\(model.oldAutomaticBackups.count)）")
+                Spacer()
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(.red)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.red.opacity(0.10)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(CSPlainButtonStyle())
+        .accessibilityIdentifier("delete-old-backups-button")
+        .disabled(model.isWorking)
     }
 
     private var emptyState: some View {
@@ -240,6 +330,13 @@ struct AllBackupsView: View {
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 3)
                                     .background(Capsule().fill(Color.csTeal.opacity(0.11)))
+                            } else if !item.automatic {
+                                Text("手工备份")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(Color.csMuted)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(Color.csMuted.opacity(0.12)))
                             }
                         }
                         Text("指向 · \(descriptor.code)")
@@ -264,9 +361,24 @@ struct AllBackupsView: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
                     Button {
-                        restorePrompt = RestorePrompt(name: item.name,
-                                                      target: item.target,
-                                                      originalDirectoryMode: isCurrentRecord ? (model.backupRecord?.originalDirectoryMode ?? 0o755) : 0o755)
+                        activeAlert = .delete(item)
+                    } label: {
+                        Text("删除")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.red)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.red.opacity(0.10)))
+                    }
+                    .buttonStyle(CSPlainButtonStyle())
+                    .accessibilityIdentifier("delete-backup-button")
+                    .disabled(model.isWorking)
+                    Button {
+                        activeAlert = .restore(RestorePrompt(
+                            name: item.name,
+                            target: item.target,
+                            originalDirectoryMode: isCurrentRecord ? (model.backupRecord?.originalDirectoryMode ?? 0o755) : 0o755
+                        ))
                     } label: {
                         Text("恢复")
                             .font(.subheadline.weight(.semibold))

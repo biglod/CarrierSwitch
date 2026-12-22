@@ -586,6 +586,20 @@ final class CarrierSwitchModel: ObservableObject {
         if !isDemoMode { defaults.set(value, forKey: DefaultsKey.lockAfterSwitch) }
     }
 
+    /// The automatic backup that a cleanup keeps: the recorded one, else the
+    /// newest in the list, which the engine sorts by age.
+    private var newestAutomaticBackup: CSBackupItem? {
+        let automatic = backups.filter { $0.automatic }
+        return automatic.first(where: { $0.name == backupRecord?.name }) ?? automatic.first
+    }
+
+    /// Automatic backups older than the newest one, left by earlier versions
+    /// or by a cleanup that failed.
+    var oldAutomaticBackups: [CSBackupItem] {
+        guard let newest = newestAutomaticBackup else { return [] }
+        return backups.filter { $0.automatic && $0.name != newest.name }
+    }
+
     /// Manual lock/unlock used around a carrier switch. It only changes the
     /// permission of BundleLinks; it never edits a CarrierNBundle link.
     func setBundleLinksLocked(_ locked: Bool) {
@@ -732,6 +746,42 @@ final class CarrierSwitchModel: ObservableObject {
                 } else {
                     self.alert = ModelAlert(title: "恢复失败", message: self.failureMessage(from: result))
                     self.refresh()
+                }
+            }
+        }
+    }
+
+    // MARK: - Deleting backups
+
+    /// Deletes backups of the selected slot. The backup list is a sheet, where
+    /// an alert on the main page can't show, so problems go to `completion`.
+    func deleteBackups(named names: [String], completion: @escaping (ModelAlert?) -> Void) {
+        guard !names.isEmpty, !isWorking else { return }
+        let slot = selectedSlot
+        #if DEBUG
+        if isDemoMode {
+            simulateDelete(names: names)
+            completion(nil)
+            return
+        }
+        #endif
+        isWorking = true
+        writeGeneration += 1
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = CSDeleteBackups(self?.directory ?? CSCarrierBundleLinksPath,
+                                         slot.linkName, names)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isWorking = false
+                self.applyStatus(result.status, slot: slot)
+                self.refresh()
+                if !result.ok {
+                    completion(ModelAlert(title: "删除失败", message: self.failureMessage(from: result)))
+                } else if !result.warnings.isEmpty {
+                    completion(ModelAlert(title: result.message,
+                                          message: result.warnings.joined(separator: "\n")))
+                } else {
+                    completion(nil)
                 }
             }
         }
@@ -925,6 +975,7 @@ final class CarrierSwitchModel: ObservableObject {
             let item = CSBackupItem()
             item.name = "Carrier1Bundle.bundle.carrierswitch-20261219-162350-6D5431.bak"
             item.target = CSCMHKNamedBundlePath
+            item.automatic = true
             first.linkTarget = CSCMCCNamedBundlePath
             first.backups = [item]
             first.directoryMode = 0o555
@@ -934,6 +985,17 @@ final class CarrierSwitchModel: ObservableObject {
             let record = BackupRecord(name: item.name, target: item.target,
                                       originalDirectoryMode: 0o755, createdAt: Date(), slot: 1)
             backupRecords = [record]
+
+            if arguments.contains("--demo-old-backups") {
+                let old = CSBackupItem()
+                old.name = "Carrier1Bundle.bundle.carrierswitch-20261210-092000-A1B2C3.bak"
+                old.target = CSCTMNamedBundlePath
+                old.automatic = true
+                let manual = CSBackupItem()
+                manual.name = "Carrier1Bundle.bundle.bak"
+                manual.target = CSCMHKNamedBundlePath
+                first.backups = [item, old, manual]
+            }
         }
 
         statusBySlot = [1: first, 2: second]
@@ -984,6 +1046,7 @@ final class CarrierSwitchModel: ObservableObject {
             let item = CSBackupItem()
             item.name = backupName
             item.target = oldTarget
+            item.automatic = true
             status.backups = [item]
             status.linkTarget = target.candidatePaths[0]
             status.linkTargetExists = true
@@ -1012,6 +1075,13 @@ final class CarrierSwitchModel: ObservableObject {
         }
     }
 
+    private func simulateDelete(names: [String]) {
+        guard let status else { return }
+        status.backups = status.backups.filter { !names.contains($0.name) }
+        self.status = status
+        adopt(statusBySlot)
+    }
+
     private func simulateRestore(name: String, target: String) {
         let slot = selectedSlot
         isWorking = true
@@ -1022,6 +1092,7 @@ final class CarrierSwitchModel: ObservableObject {
             let replaced = CSBackupItem()
             replaced.name = "\(slot.linkName).carrierswitch.replaced-demo.bak"
             replaced.target = oldTarget
+            replaced.automatic = true
             status.backups = [replaced]
             self.mutateDemoMode(0o755)
             self.status = status

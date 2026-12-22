@@ -147,6 +147,46 @@ final class CarrierSwitchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["all-backups-button"].waitForExistence(timeout: 3))
     }
 
+    func testDeleteOldAndSingleBackups() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo-ready", "--demo-with-backup", "--demo-old-backups"]
+        app.launch()
+
+        let allBackups = app.buttons["all-backups-button"]
+        XCTAssertTrue(allBackups.waitForExistence(timeout: 8))
+        XCTAssertTrue(scrollUntilHittable(allBackups, in: app))
+        allBackups.tap()
+
+        let deleteButtons = app.buttons.matching(identifier: "delete-backup-button")
+        let cleanUp = app.buttons["delete-old-backups-button"]
+        XCTAssertTrue(cleanUp.waitForExistence(timeout: 4))
+        XCTAssertEqual(deleteButtons.count, 3)
+
+        // Cancelling changes nothing; confirming keeps the newest and the manual one.
+        cleanUp.tap()
+        let cleanUpAlert = app.alerts["删除 1 份旧的自动备份？"]
+        XCTAssertTrue(cleanUpAlert.waitForExistence(timeout: 3))
+        cleanUpAlert.buttons["取消"].tap()
+        XCTAssertEqual(deleteButtons.count, 3)
+        cleanUp.tap()
+        XCTAssertTrue(cleanUpAlert.waitForExistence(timeout: 3))
+        cleanUpAlert.buttons["删除"].tap()
+        expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: deleteButtons)
+        waitForExpectations(timeout: 3)
+        XCTAssertFalse(cleanUp.exists)
+        XCTAssertTrue(app.staticTexts["手工备份"].exists)
+
+        for remaining in [1, 0] {
+            deleteButtons.element(boundBy: 0).tap()
+            let alert = app.alerts["删除这个备份？"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 3))
+            alert.buttons["删除"].tap()
+            expectation(for: NSPredicate(format: "count == \(remaining)"), evaluatedWith: deleteButtons)
+            waitForExpectations(timeout: 3)
+        }
+        XCTAssertTrue(app.staticTexts["还没有历史备份"].waitForExistence(timeout: 3))
+    }
+
     func testManualBundleLinksLockToggle() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo-ready"]

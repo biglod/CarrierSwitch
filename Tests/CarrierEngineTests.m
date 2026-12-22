@@ -494,6 +494,81 @@ static void CSTestOnlyNewestAutomaticBackupIsKept(void)
     CSRemoveWorkspace(w);
 }
 
+static void CSTestDeleteBackups(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"delete");
+    NSString *link1 = CSLinkPath(w);
+    NSString *oldSwitch = @"Carrier1Bundle.bundle.carrierswitch-20261219-100000-AAAAAA.bak";
+    NSString *oldRestore = @"Carrier1Bundle.bundle.carrierswitch.replaced-1700000000";
+    NSString *manual = @"Carrier1Bundle.bundle.bak";
+    NSString *slot2 = @"Carrier2Bundle.bundle.carrierswitch-20261219-100000-DDDDDD.bak";
+    NSString *newest = @"Carrier1Bundle.bundle.carrierswitch-20261219-090000-EEEEEE.bak";
+    NSString *regular = @"Carrier1Bundle.bundle.carrierswitch-notalink.bak";
+    NSString *regularPath = [w.links stringByAppendingPathComponent:regular];
+    CSMakeSymlink(w.cmcc, link1);
+    CSMakeSymlink(w.cmcc, [w.links stringByAppendingPathComponent:CSCarrier2LinkName]);
+    CSMakeSymlink(w.original, [w.links stringByAppendingPathComponent:oldSwitch]);
+    CSMakeSymlink(w.nonPublic, [w.links stringByAppendingPathComponent:oldRestore]);
+    CSMakeSymlink(w.original, [w.links stringByAppendingPathComponent:manual]);
+    CSMakeSymlink(w.original, [w.links stringByAppendingPathComponent:slot2]);
+    [@"keep" writeToFile:regularPath atomically:NO encoding:NSUTF8StringEncoding error:nil];
+
+    // The newest backup is the one renamed last, whatever its name says.
+    sleep(2);
+    NSString *staging = [w.links stringByAppendingPathComponent:@"staging"];
+    CSMakeSymlink(w.nonPublic, staging);
+    rename(staging.fileSystemRepresentation,
+           [w.links stringByAppendingPathComponent:newest].fileSystemRepresentation);
+    NSArray<CSBackupItem *> *items = CSInspectWorkspace(w.links, CSCarrier1LinkName).backups;
+    CHECK(items.count == 4 && [items.firstObject.name isEqualToString:newest], "delete: newest backup is listed first");
+    for (CSBackupItem *item in items) {
+        CHECK(item.automatic == ![item.name isEqualToString:manual], "delete: automatic flag");
+    }
+
+    NSSet *all = [NSSet setWithArray:@[oldSwitch, oldRestore, manual, newest]];
+    NSArray<NSArray<NSString *> *> *rejected = @[
+        @[], @[oldSwitch, slot2], @[oldSwitch, regular], @[CSCarrier1LinkName],
+        @[@"../46000"], @[oldSwitch, @"Carrier1Bundle.bundle.carrierswitch-nope.bak"],
+    ];
+    for (NSArray<NSString *> *names in rejected) {
+        CHECK(!CSDeleteBackups(w.links, CSCarrier1LinkName, names).ok, "delete: invalid selection rejected");
+        CHECK([[NSSet setWithArray:CSBackupNames(w, CSCarrier1LinkName)] isEqualToSet:all],
+              "delete: rejected selection removes nothing");
+    }
+    CHECK(!CSDeleteBackups(w.links, @"Operator1Bundle.bundle", @[oldSwitch]).ok, "delete: invalid slot link rejected");
+
+    CSOperationResult *many = CSDeleteBackups(w.links, CSCarrier1LinkName, @[oldSwitch, oldRestore, oldSwitch]);
+    CHECK(many.ok && many.warnings.count == 0, "delete: several old backups");
+    CHECK([[NSSet setWithArray:CSBackupNames(w, CSCarrier1LinkName)] isEqualToSet:([NSSet setWithArray:@[newest, manual]])],
+          "delete: only the selected backups are gone");
+    CHECK(many.directoryModeAfter == 0755, "delete: open directory stays open");
+
+    chmod(w.links.fileSystemRepresentation, 0555);
+    CSOperationResult *locked = CSDeleteBackups(w.links, CSCarrier1LinkName, @[manual]);
+    CHECK(locked.ok && locked.warnings.count == 0, "delete: works from a locked directory");
+    CHECK(locked.directoryModeAfter == 0555 && locked.lockedAfter, "delete: directory is locked again");
+    CHECK([CSBackupNames(w, CSCarrier1LinkName) isEqualToArray:@[newest]], "delete: manual backup removed on request");
+
+    // Without a usable live link the backup is the only way back.
+    chmod(w.links.fileSystemRepresentation, 0755);
+    unlink(link1.fileSystemRepresentation);
+    CHECK(!CSDeleteBackups(w.links, CSCarrier1LinkName, @[newest]).ok, "delete: refused while the live link is missing");
+    CSMakeDirectory(link1);
+    CHECK(!CSDeleteBackups(w.links, CSCarrier1LinkName, @[newest]).ok, "delete: refused while the live link is a folder");
+    CHECK([CSBackupNames(w, CSCarrier1LinkName) isEqualToArray:@[newest]], "delete: last backup survives");
+    rmdir(link1.fileSystemRepresentation);
+    CSMakeSymlink(w.cmcc, link1);
+    CHECK(CSDeleteBackups(w.links, CSCarrier1LinkName, @[newest]).ok, "delete: last backup can be removed");
+    CHECK(CSBackupNames(w, CSCarrier1LinkName).count == 0, "delete: no backups left");
+
+    CHECK(CSPathIsSymlinkTo(link1, w.cmcc), "delete: live link untouched");
+    CHECK([NSFileManager.defaultManager fileExistsAtPath:w.original] &&
+          [NSFileManager.defaultManager fileExistsAtPath:w.nonPublic], "delete: backup targets untouched");
+    CHECK([NSFileManager.defaultManager fileExistsAtPath:regularPath], "delete: non-symlink untouched");
+    CHECK([CSBackupNames(w, CSCarrier2LinkName) isEqualToArray:@[slot2]], "delete: slot2 backup untouched");
+    CSRemoveWorkspace(w);
+}
+
 int main(void)
 {
     @autoreleasepool {
@@ -510,6 +585,7 @@ int main(void)
         CSTestUnverifiableTargetAllowsSwitch();
         CSTestManualLockToggle();
         CSTestOnlyNewestAutomaticBackupIsKept();
+        CSTestDeleteBackups();
     }
     if (failures) {
         fprintf(stderr, "\n%d of %d checks failed\n", failures, checks);

@@ -105,6 +105,16 @@ static BOOL CSValidBackupName(NSString *name)
     return YES;
 }
 
+/// Only names this app generates: "<link>.carrierswitch-….bak" from a switch
+/// and "<link>.carrierswitch.replaced-…" from a restore. Backups the user made
+/// by hand never match.
+static BOOL CSIsAutomaticBackupName(NSString *name, NSString *linkName)
+{
+    NSString *switchPrefix = [linkName stringByAppendingString:@".carrierswitch-"];
+    NSString *restorePrefix = [linkName stringByAppendingString:@".carrierswitch.replaced-"];
+    return ([name hasPrefix:switchPrefix] && [name hasSuffix:@".bak"]) || [name hasPrefix:restorePrefix];
+}
+
 static NSDictionary<NSString *, NSNumber *> *_Nullable CSIdentity(NSString *path)
 {
     return wq_item_identity(path);
@@ -207,9 +217,13 @@ CSWorkspaceStatus *CSInspectWorkspace(NSString *directoryPath, NSString *linkNam
         CSBackupItem *item = [CSBackupItem new];
         item.name = name;
         item.target = target;
+        item.automatic = CSIsAutomaticBackupName(name, linkName);
+        item.savedAt = candidateStat.st_ctime;
         [backups addObject:item];
     }
     [backups sortUsingComparator:^NSComparisonResult(CSBackupItem *a, CSBackupItem *b) {
+        // Names from a switch and from a restore don't sort by age together.
+        if (a.savedAt != b.savedAt) return a.savedAt > b.savedAt ? NSOrderedAscending : NSOrderedDescending;
         return [b.name compare:a.name options:NSNumericSearch];
     }];
     status.backups = backups;
@@ -239,16 +253,6 @@ static BOOL CSSetDirectoryMode(NSString *directory, unsigned int mode, NSString 
     BOOL ok = wq_chmod_expecting(directory, (mode_t)(mode & 0777), identity, &error);
     if (!ok && errorText) *errorText = error.length ? error : @"修改目录权限失败";
     return ok;
-}
-
-/// Only names this app generates: "<link>.carrierswitch-….bak" from a switch
-/// and "<link>.carrierswitch.replaced-…" from a restore. Backups the user made
-/// by hand never match.
-static BOOL CSIsAutomaticBackupName(NSString *name, NSString *linkName)
-{
-    NSString *switchPrefix = [linkName stringByAppendingString:@".carrierswitch-"];
-    NSString *restorePrefix = [linkName stringByAppendingString:@".carrierswitch.replaced-"];
-    return ([name hasPrefix:switchPrefix] && [name hasSuffix:@".bak"]) || [name hasPrefix:restorePrefix];
 }
 
 /// Keeps one automatic backup per slot. Call only after the new live link was
@@ -795,6 +799,77 @@ CSOperationResult *CSRestoreBackup(NSString *directoryPath,
     result.directoryModeBefore = originalMode;
     result.directoryModeAfter = after.directoryMode;
     result.lockedAfter = after.directoryMode == 0555;
+    result.warnings = warnings.copy;
+    return result;
+}
+
+CSOperationResult *CSDeleteBackups(NSString *directoryPath,
+                                   NSString *linkName,
+                                   NSArray<NSString *> *backupNames)
+{
+    NSString *directory = WQCanonicalVarPath(directoryPath ?: @"");
+    if (!CSValidLinkName(linkName)) {
+        return CSMakeResult(NO, @"不支持的卡槽链接名", CSInspectWorkspace(directory, CSCarrier1LinkName));
+    }
+    CSWorkspaceStatus *before = CSInspectWorkspace(directory, linkName);
+    if (!before.accessReady) {
+        return CSMakeResult(NO, before.accessError ?: @"没有 BundleLinks 的访问权限", before);
+    }
+    if (before.linkKind != CSLinkKindSymbolicLink) {
+        return CSMakeResult(NO, [NSString stringWithFormat:@"当前 %@ 缺失或不是符号链接，请先恢复配置，再删除备份", linkName], before);
+    }
+
+    NSOrderedSet<NSString *> *names = [NSOrderedSet orderedSetWithArray:backupNames ?: @[]];
+    if (!names.count) return CSMakeResult(NO, @"没有选择要删除的备份", before);
+    NSSet<NSString *> *listed = [NSSet setWithArray:[before.backups valueForKey:@"name"]];
+    for (NSString *name in names) {
+        if (![listed containsObject:name]) {
+            return CSMakeResult(NO, @"找不到这个备份，或它已经不是有效的符号链接；未删除任何备份", before);
+        }
+    }
+
+    unsigned int originalMode = before.directoryMode;
+    BOOL wasLocked = (originalMode & S_IWUSR) == 0;
+    if (wasLocked) {
+        NSString *permissionError = nil;
+        if (!CSSetDirectoryMode(directory, (originalMode & 0777) | S_IWUSR, &permissionError)) {
+            return CSMakeResult(NO, [NSString stringWithFormat:@"无法临时解锁目录：%@", permissionError ?: @"unknown"], before);
+        }
+    }
+
+    NSUInteger deleted = 0;
+    NSMutableArray<NSString *> *warnings = [NSMutableArray array];
+    for (NSString *name in names) {
+        NSString *path = [directory stringByAppendingPathComponent:name];
+        NSString *error = nil;
+        struct stat st;
+        if (!CSLstat(path, &st)) {
+            error = CSErrorText(errno);
+        } else if (!S_ISLNK(st.st_mode)) {
+            error = @"已经不是符号链接";
+        } else if (wq_delete_expecting(path, wq_identity_for_stat(&st), &error)) {
+            deleted++;
+            continue;
+        }
+        [warnings addObject:[NSString stringWithFormat:@"%@ 未能删除：%@", name, error ?: @"unknown"]];
+    }
+    BOOL ok = deleted == names.count;
+
+    if (wasLocked) {
+        NSString *permissionError = nil;
+        if (!CSSetDirectoryMode(directory, originalMode & 0777, &permissionError)) {
+            [warnings addObject:[NSString stringWithFormat:@"恢复目录权限失败，BundleLinks 目前没有锁定：%@", permissionError ?: @"unknown"]];
+        }
+    }
+
+    CSWorkspaceStatus *after = CSInspectWorkspace(directory, linkName);
+    NSString *message = ok ? [NSString stringWithFormat:@"已删除 %lu 份备份", (unsigned long)deleted]
+                           : [NSString stringWithFormat:@"已删除 %lu 份备份，%lu 份未能删除",
+                              (unsigned long)deleted, (unsigned long)(names.count - deleted)];
+    CSOperationResult *result = CSMakeResult(ok, message, after);
+    result.directoryModeBefore = originalMode;
+    result.directoryModeAfter = after.directoryMode;
+    result.lockedAfter = (after.directoryMode & 0222) == 0;
     result.warnings = warnings.copy;
     return result;
 }
